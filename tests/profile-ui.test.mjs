@@ -1,3 +1,4 @@
+import * as vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -299,4 +300,41 @@ test('V10.52: public Profile copy stays member-friendly and has no internal impl
  assert.doesNotMatch(html,/Block Member|Blokir anggota|chat pribadi/i);
  assert.match(html,/Penghargaan dari pengurus SSCircle/);
  assert.match(html,/member-social\.js\?v=\d+\.\d+\.\d+/);
+});
+
+test('Profile season filter uses official Season & Sejarah title, not a ledger ID',()=>{
+ const dashboard=source('player-dashboard.js'),html=source('my-sscircle.html');
+ const marker="    const previous=selector.value,active=payload.activeStatSeason||'';";
+ const start=dashboard.indexOf(marker),end=dashboard.indexOf('    selector.replaceChildren();optSeason(',start);
+ assert.ok(start>=0&&end>start,'Season label builder must exist in player dashboard');
+ const builder=dashboard.slice(start,end);
+ const namesFor=(legacy,records,payload)=>{
+   const code='(()=>{const selector={value:""};'+
+     'const legacy='+JSON.stringify(legacy)+';'+
+     'const records='+JSON.stringify(records)+';'+
+     'const payload='+JSON.stringify(payload)+';'+builder+
+     ';return Array.from(names.entries());})()';
+   return requireSeasonNames(code);
+ };
+ function requireSeasonNames(code){
+   return vm.runInNewContext(code);
+ }
+ const id='season:season-fe64bbba919c:2026-11-28T12:00:00Z';
+ const active={activeStatSeason:id,activeStatSeasonTitle:'SSCircle SMP Season 6'};
+ const withName={seasonId:id,seasonTitle:'SSCircle SMP Season 6'};
+ const getTitle=(legacy,records,payload)=>namesFor(legacy,records,payload)
+   .find(([key])=>key===id)?.[1];
+ assert.equal(getTitle([], [withName],active),'SSCircle SMP Season 6');
+ assert.equal(getTitle([], [{seasonId:id}],active),'SSCircle SMP Season 6',
+   'active title must override an earlier record without title');
+ assert.equal(getTitle([{seasonId:id,seasonTitle:'Season tersimpan'}],
+   [withName],{}),'SSCircle SMP Season 6');
+ assert.equal(getTitle([withName],[{seasonId:id,seasonTitle:'Season tersimpan'}],{}),
+   'SSCircle SMP Season 6');
+ assert.equal(getTitle([], [{seasonId:id}],{}),'Season tersimpan',
+   'unknown historical ID should never be shown as a raw title');
+ assert.equal(getTitle([], [withName],{activeStatSeason:id,
+   activeStatSeasonTitle:'SSCircle SMP Season 7'}),'SSCircle SMP Season 7',
+   'a renamed active Season should use the latest official name');
+ assert.match(html,/player-dashboard\\.js\\?v=10\\.57\\.3/);
 });
