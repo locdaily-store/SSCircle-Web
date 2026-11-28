@@ -336,5 +336,5 @@ test('Profile season filter uses official Season & Sejarah title, not a ledger I
  assert.equal(getTitle([], [withName],{activeStatSeason:id,
    activeStatSeasonTitle:'SSCircle SMP Season 7'}),'SSCircle SMP Season 7',
    'a renamed active Season should use the latest official name');
- assert.match(html,/player-dashboard\\.js\\?v=10\\.57\\.3/);
+ assert.match(html,/player-dashboard\.js\?v=10\.57\.3/);
 });
