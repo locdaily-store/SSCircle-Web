@@ -80,6 +80,11 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
     private volatile VoicechatServerApi voice;
     private volatile boolean connecting;
     private volatile long dropped,received,sent,lastGatewayWarning;
+    // Avoid constant snapshot/config uploads and use bounded reconnection backoff
+    // when Cloudflare's Durable Objects Free quota has been exhausted.
+    private volatile long lastSnapshotSentAt,nextConnectAttemptAt;
+    private volatile int reconnectFailures;
+    private String lastSnapshotPayload="",lastConfigPayload="";
     private volatile boolean voiceReady;
     private volatile float distance=32f;
     private volatile boolean groupsAllowed=true;
@@ -123,8 +128,11 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
         getCommand("scvoice").setTabCompleter(this);
         int reconnect=Math.max(3,Math.min(30,getConfig().getInt("gateway.reconnect-seconds",5)));
         Bukkit.getScheduler().runTaskTimer(this,this::connect,20,20L*reconnect);
-        Bukkit.getScheduler().runTaskTimer(this,this::snapshot,30,5L);
-        getLogger().info("Cross Voice aktif. Audio tidak disimpan. /scvoice status.");
+        long syncTicks=Math.max(5,Math.min(40,
+            getConfig().getLong("optimization.snapshot-check-ticks",10)));
+        Bukkit.getScheduler().runTaskTimer(this,this::snapshot,30,syncTicks);
+        getLogger().info("Cross Voice hemat kuota aktif: cek posisi setiap "+
+            syncTicks+" tick, heartbeat saat idle, audio batching 4 frame.");
     }
 
     private boolean loadSettings(){
@@ -150,7 +158,12 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
     private void tell(CommandSender sender,String text){sender.sendMessage("§b[SSCircle Voice] §f"+text);}
 
     private void connect(){
-        if(!running.get()||connecting||socket!=null)return;
+        if(!running.get()||connecting||System.currentTimeMillis()<nextConnectAttemptAt)return;
+        WebSocket current=socket;
+        if(current!=null&&(current.isInputClosed()||current.isOutputClosed())){
+            socket=null;webConnected.clear();
+        }
+        if(socket!=null)return;
         connecting=true;
         try{
             http.newWebSocketBuilder()
@@ -159,14 +172,28 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
                 .buildAsync(URI.create(getConfig().getString("gateway.websocket-url")),new SocketListener())
                 .whenComplete((ws,error)->{
                     connecting=false;
-                    if(error!=null&&running.get()&&
-                        System.currentTimeMillis()-lastGatewayWarning>60000L){
-                        lastGatewayWarning=System.currentTimeMillis();
-                        getLogger().warning("Gateway belum tersambung. Periksa domain WSS, secret, dan firewall.");
+                    if(error!=null&&running.get()){
+                        gatewayFailure();
+                        if(System.currentTimeMillis()-lastGatewayWarning>60000L){
+                            lastGatewayWarning=System.currentTimeMillis();
+                            Throwable root=error.getCause()!=null?error.getCause():error;
+                            getLogger().warning("Gateway WebSocket gagal ("+
+                                root.getClass().getSimpleName()+"). Percobaan ulang otomatis dengan backoff.");
+                        }
+                    }else if(error==null){
+                        socket=ws;
+                        reconnectFailures=0;nextConnectAttemptAt=0;
                     }
-                    else if(error==null)socket=ws;
                 });
-        }catch(Exception e){connecting=false;getLogger().warning("Alamat WSS gateway tidak dapat digunakan.");}
+        }catch(Exception e){
+            connecting=false;gatewayFailure();
+            getLogger().warning("Gateway WSS tidak dapat digunakan ("+e.getClass().getSimpleName()+").");
+        }
+    }
+    private void gatewayFailure(){
+        int failures=Math.min(6,++reconnectFailures);
+        long delay=Math.min(60000L,5000L*(1L<<Math.min(4,failures-1)));
+        nextConnectAttemptAt=System.currentTimeMillis()+delay;
     }
     private void send(JsonObject packet){
         if(socket==null||!running.get())return;
@@ -191,6 +218,12 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
         }catch(RuntimeException e){sendInFlight.set(false);dropped++;outboundPackets.clear();}
     }
     private void snapshot(){
+        // Gateway controls may arrive on Java's WebSocket listener thread.
+        // Access Bukkit player/world locations on the server thread only.
+        if(!Bukkit.isPrimaryThread()){
+            if(isEnabled())Bukkit.getScheduler().runTask(this,this::snapshot);
+            return;
+        }
         // The native Simple Voice Chat nametag icon follows the active /ws
         // session, not merely a consumed pairing code. Runs on Paper main
         // thread to avoid racing SVC/Bukkit player state.
@@ -209,10 +242,13 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
             item.addProperty("uuid",p.getUniqueId().toString());
             item.addProperty("name",p.getName());
             item.addProperty("world",p.getWorld().getUID().toString());
-            item.addProperty("x",p.getLocation().getX());
-            item.addProperty("y",p.getLocation().getY());
-            item.addProperty("z",p.getLocation().getZ());
-            item.addProperty("yaw",p.getLocation().getYaw());
+            org.bukkit.Location loc=p.getLocation();
+            // 10 cm position precision is sufficient for proximity routing and
+            // suppresses sub-centimetre jitter in repeated snapshots.
+            item.addProperty("x",Math.round(loc.getX()*10.0d)/10.0d);
+            item.addProperty("y",Math.round(loc.getY()*10.0d)/10.0d);
+            item.addProperty("z",Math.round(loc.getZ()*10.0d)/10.0d);
+            item.addProperty("yaw",Math.round(loc.getYaw()/5.0f)*5);
             item.addProperty("bedrock",bedrock(p.getUniqueId()));
             item.addProperty("muted",s.muted||s.adminMuted);
             item.addProperty("deafened",s.deafened);
@@ -229,12 +265,26 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
             item.addProperty("group",group);
             array.add(item);
         }
-        packet.add("players",array);send(packet);
+        packet.add("players",array);
+        String payload=packet.toString();
+        long clock=System.currentTimeMillis();
+        long heartbeat=Math.max(1000,Math.min(3500,
+            getConfig().getLong("optimization.snapshot-heartbeat-ms",2000)));
+        // Keep Worker healthy (<5s), but stop sending identical player data
+        // and re-broadcasting identical client state four times per second.
+        if(!payload.equals(lastSnapshotPayload)||clock-lastSnapshotSentAt>=heartbeat){
+            send(packet);
+            lastSnapshotPayload=payload;lastSnapshotSentAt=clock;
+        }
         JsonObject cfg=new JsonObject();cfg.addProperty("t","config");
         cfg.addProperty("radius",distance);
         cfg.addProperty("whisperRadius",Math.max(2,Math.min(distance,getConfig().getDouble("audio.whisper-distance",8))));
         cfg.addProperty("groupsAllowed",groupsAllowed);
-        send(cfg);
+        String cfgPayload=cfg.toString();
+        if(!cfgPayload.equals(lastConfigPayload)){
+            send(cfg);
+            lastConfigPayload=cfgPayload;
+        }
     }
     /**
      * Simple Voice Chat 2.6 API explicitly supports marking an unmodded
@@ -351,6 +401,9 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
             });
             events.registerEvent(MicrophonePacketEvent.class,event->{
                 if(event.getSenderConnection()==null||!running.get())return;
+                // Do not decode/forward Java PCM when nobody is actually
+                // listening from Bedrock web/app. Native Java voice is untouched.
+                if(socket==null||webConnected.isEmpty())return;
                 UUID id=event.getSenderConnection().getPlayer().getUuid();
                 if(bedrock(id))return; // Don't echo injected Bedrock audio back into itself.
                 if(forcedOff.contains(id)||prefs(id).adminMuted){
@@ -373,6 +426,7 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
                 VoicechatServerApi api=voice;
                 if(api==null)continue;
                 if(frame.javaSource()){
+                    if(socket==null||webConnected.isEmpty())continue;
                     // Encoded native Java Opus -> PCM -> Bedrock browser. One decoder
                     // per sender preserves codec history; no blocking work on main tick.
                     OpusDecoder decoder=decoders.computeIfAbsent(frame.uuid(),k->api.createDecoder());
@@ -385,7 +439,7 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
                         item.addProperty("pcm",Base64.getEncoder().encodeToString(toBytes(chunk)));
                         item.addProperty("whisper",frame.whisper());
                         batch.frames.add(item);
-                        if(batch.frames.size()>=3){sendJavaBatch(frame.uuid(),batch);pendingJavaAudio.remove(frame.uuid());}
+                        if(batch.frames.size()>=4){sendJavaBatch(frame.uuid(),batch);pendingJavaAudio.remove(frame.uuid());}
                         sent++;
                     }
                 }else{
@@ -419,7 +473,7 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
         Iterator<Map.Entry<UUID,JavaBatch>> iterator=pendingJavaAudio.entrySet().iterator();
         while(iterator.hasNext()){
             Map.Entry<UUID,JavaBatch> entry=iterator.next();
-            if(current-entry.getValue().created>=60){
+            if(current-entry.getValue().created>=80){
                 sendJavaBatch(entry.getKey(),entry.getValue());iterator.remove();
             }
         }
@@ -529,6 +583,8 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
         private final StringBuilder buffer=new StringBuilder();
         @Override public void onOpen(WebSocket ws){
             outboundPackets.clear();sendInFlight.set(false);
+            lastSnapshotPayload="";lastConfigPayload="";lastSnapshotSentAt=0;
+            reconnectFailures=0;nextConnectAttemptAt=0;
             socket=ws;ws.request(1);
             if(isEnabled())Bukkit.getScheduler().runTask(CrossVoicePlugin.this,()->snapshot());
         }
@@ -545,10 +601,18 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
             ws.request(1);return null;
         }
         @Override public CompletionStage<?> onClose(WebSocket ws,int code,String reason){
-            if(socket==ws){socket=null;webConnected.clear();}connecting=false;return null;
+            if(socket==ws){socket=null;webConnected.clear();gatewayFailure();}
+            connecting=false;
+            if(running.get()&&System.currentTimeMillis()-lastGatewayWarning>60000L){
+                lastGatewayWarning=System.currentTimeMillis();
+                getLogger().warning("Voice gateway menutup WebSocket, kode "+code+
+                    ". Koneksi ulang otomatis (backoff aktif).");
+            }
+            return null;
         }
         @Override public void onError(WebSocket ws,Throwable error){
-            if(socket==ws){socket=null;webConnected.clear();}connecting=false;
+            if(socket==ws){socket=null;webConnected.clear();gatewayFailure();}
+            connecting=false;
         }
     }
     @Override public boolean onCommand(CommandSender sender,Command cmd,String label,String[] args){
@@ -593,6 +657,8 @@ public final class CrossVoicePlugin extends JavaPlugin implements Listener, TabE
                     reloadConfig();
                     if(loadSettings()){
                         WebSocket old=socket;socket=null;connecting=false;
+                        nextConnectAttemptAt=0;reconnectFailures=0;
+                        lastSnapshotPayload="";lastConfigPayload="";lastSnapshotSentAt=0;
                         if(old!=null)old.abort();
                         connect();
                         tell(sender,"Konfigurasi dimuat ulang; gateway sedang dihubungkan kembali.");
