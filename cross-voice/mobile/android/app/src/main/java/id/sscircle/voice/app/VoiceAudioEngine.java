@@ -135,7 +135,7 @@ final class VoiceAudioEngine {
             if (mic.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
                 throw new IllegalStateException("Mikrofon tidak mulai merekam");
             short[] samples = new short[SAMPLES];
-            List<String> pending = new ArrayList<>(3);
+            List<String> pending = new ArrayList<>(4);
             int silentFrames = 0, hangover = 0;
             while (running && !Thread.currentThread().isInterrupted()) {
                 int read = 0;
@@ -165,7 +165,9 @@ final class VoiceAudioEngine {
                 if (rms >= 0.002) hangover = 12;
                 else if (hangover > 0) hangover--;
                 if (hangover == 0) {
-                    pending.clear();
+                    // Send any remaining 20ms speech frames; do not join them
+                    // to a later sentence or silently discard its final syllable.
+                    flushCapture(pending);
                     continue;
                 }
                 byte[] raw = new byte[BYTES];
@@ -174,16 +176,7 @@ final class VoiceAudioEngine {
                     raw[i * 2 + 1] = (byte) ((samples[i] >>> 8) & 255);
                 }
                 pending.add(Base64.encodeToString(raw, Base64.NO_WRAP));
-                if (pending.size() == 3) {
-                    JSONObject batch = new JSONObject();
-                    batch.put("t", "audioBatch");
-                    JSONArray frames = new JSONArray();
-                    for (String pcm : pending)
-                        frames.put(new JSONObject().put("pcm", pcm));
-                    batch.put("frames", frames);
-                    sender.send(batch.toString());
-                    pending.clear();
-                }
+                if (pending.size() >= 4) flushCapture(pending);
             }
         } finally {
             record = null;
@@ -194,6 +187,16 @@ final class VoiceAudioEngine {
                 mic.release();
             }
         }
+    }
+    private void flushCapture(List<String> pending) throws JSONException {
+        if (pending.isEmpty()) return;
+        JSONObject batch = new JSONObject();
+        batch.put("t", "audioBatch");
+        JSONArray frames = new JSONArray();
+        for (String pcm : pending) frames.put(new JSONObject().put("pcm", pcm));
+        batch.put("frames", frames);
+        sender.send(batch.toString());
+        pending.clear();
     }
     void receive(JSONObject message) {
         if (!running || deafened) return;
