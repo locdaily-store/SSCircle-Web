@@ -115,7 +115,7 @@ Browser Android/iOS dapat ditangguhkan ketika Minecraft sedang di depan. **Tidak
 
 ## 6A. Ikon mikrofon asli Simple Voice Chat untuk Bedrock
 
-Plugin Paper **SSCircleCrossVoice v0.2.4** memanggil `VoicechatConnection.setConnected(true)` pada pemain Floodgate/Bedrock ketika mendapat event `session connected:true` dari gateway dan sesi browser/aplikasi benar-benar hidup. Ketika `session connected:false`, pemain logout, server voice restart, atau jembatan Cloudflare putus, plugin memulihkan `setConnected(false)`. Pengecekan dilakukan setiap 5 tick pada thread utama, tanpa mengubah prefix LuckPerms, scoreboard team, atau TAB.
+Plugin Paper **SSCircleCrossVoice v0.2.4** memanggil `VoicechatConnection.setConnected(true)` pada pemain Floodgate/Bedrock ketika mendapat event `session connected:true` dari gateway dan sesi browser/aplikasi benar-benar hidup. Ketika `session connected:false`, pemain logout, server voice restart, atau jembatan Cloudflare putus, plugin memulihkan `setConnected(false)`. Pengecekan dilakukan setiap 10 tick (bawaan) pada thread utama, dengan snapshot saat berubah atau heartbeat 2 detik, tanpa mengubah prefix LuckPerms, scoreboard team, atau TAB.
 
 Konfigurasi tambahan di `plugins/SSCircleCrossVoice/config.yml`:
 
