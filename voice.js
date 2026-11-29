@@ -32,6 +32,7 @@ let lang='id',token='',socket=null,me=null,latest=null,ctx=null,stream=null,work
   whisper=false,closing=false,reconnectTry=0,retryTimer=null,joining=false,lastVoiceState=0,
   micWanted=false,micStarting=false,workletLoaded=false,recovering=false,
   sendLevel=0,outputVolume=1,playing=new Map(),pendingMic=[];
+let micFlushTimer=null;
 const translation=k=>t[lang][k]||k;
 const sessionKey='sscircle-voice-device-v2:'+API;
 let sessionExpiresAt=0,renewing=null;
@@ -269,11 +270,20 @@ function receiveAudio(msg){
   state.next=when+.02;
 }
 function flushMic(){
+  if(micFlushTimer!==null){clearTimeout(micFlushTimer);micFlushTimer=null;}
   if(!pendingMic.length)return;
   if(socket?.readyState===WebSocket.OPEN&&socket.bufferedAmount<32*1024){
     socket.send(JSON.stringify({t:'audioBatch',frames:pendingMic}));
   }
   pendingMic=[];
+}
+function queueMicFrame(pcm){
+  pendingMic.push({pcm});
+  // Four 20ms frames = 80ms. Keep under the Worker 4-frame/16KB limit,
+  // and flush an unfinished speech tail without extra heartbeat requests.
+  if(pendingMic.length>=4){flushMic();return;}
+  if(micFlushTimer===null)
+    micFlushTimer=setTimeout(()=>{micFlushTimer=null;flushMic();},85);
 }
 function asPCM(samples){
   const bytes=new Uint8Array(1920),view=new DataView(bytes.buffer);
@@ -317,8 +327,7 @@ async function activateMic(){
       if(e.data?.t==='level'){$('mic-meter').value=Math.min(1,e.data.value*12);sendLevel=e.data.value;}
       if(e.data?.t==='pcm'&&shouldTransmit()&&socket?.readyState===WebSocket.OPEN&&
          socket.bufferedAmount<32*1024){
-        pendingMic.push({pcm:asPCM(e.data.frame)});
-        if(pendingMic.length>=3)flushMic();
+        queueMicFrame(asPCM(e.data.frame));
       }
     };
     micSource.connect(worklet);worklet.connect(context.destination);
@@ -355,6 +364,7 @@ async function startMic(){
 function stopMic(preserveIntent=false){
   if(!preserveIntent)micWanted=false;
   pendingMic=[];
+  if(micFlushTimer!==null){clearTimeout(micFlushTimer);micFlushTimer=null;}
   if(stream)stream.getTracks().forEach(track=>track.stop());
   stream=null;if(micSource)try{micSource.disconnect();}catch{}
   if(worklet)try{worklet.disconnect();}catch{}
