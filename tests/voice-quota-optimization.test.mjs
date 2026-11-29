@@ -46,6 +46,6 @@ test('Gateway reconnect retry is bounded during Free tier quota exhaustion',()=>
  const java=source('cross-voice/paper/src/main/java/id/sscircle/voice/CrossVoicePlugin.java');
  assert.match(java,/nextConnectAttemptAt/);
  assert.match(java,/Math\.min\(60000L,5000L\*\(1L<</);
- assert.match(java,/socket\.isInputClosed\(\)\|\|current\.isOutputClosed\(\)/);
+ assert.match(java,/current\.isInputClosed\(\)\|\|current\.isOutputClosed\(\)/);
  assert.match(java,/Gateway WebSocket gagal/);
 });
