@@ -105,8 +105,8 @@ test('Page lifecycle retains microphone and socket, then restores an interrupted
 
 test('Voice background implementation persists only revocable session, not microphone permission',()=>{
   const html=readFileSync(new URL('../voice.html',import.meta.url),'utf8');
-  assert.match(html,/id="recover-voice"/);
-  assert.match(html,/id="background-state"/);
+  assert.match(html,/http-equiv="refresh"/);
+  assert.doesNotMatch(html,/id="start-mic"/);
   assert.match(source,/document\.addEventListener\('visibilitychange'/);
   assert.match(source,/window\.addEventListener\('pageshow'/);
   assert.match(source,/window\.addEventListener\('online'/);
