@@ -23,14 +23,14 @@ Worker menghasilkan URL workers.dev, atau bisa pakai Custom Domain pada Settings
 ## Protokol
 
 - GET /api/health: health, jumlah pemain/sesi, counters.
-- POST /api/pair: kode sekali pakai dari Paper yang dipasangkan ke UUID Floodgate; hasilnya token sesi 15 menit.
+- POST /api/pair: kode sekali pakai dari Paper yang dipasangkan ke UUID Floodgate; hasilnya token perangkat bergulir hingga 30 hari, dengan rotasi berkala dan pencabutan saat Disconnect.
 - POST /api/ticket: token Bearer menjadi ticket sekali pakai (15 detik).
-- POST /api/renew: rotasi token Bearer yang masih valid (15 menit baru), memperbarui attachment WebSocket aktif untuk aplikasi native; token lama tidak bisa dipakai kembali. Saat Paper offline sementara, token valid tidak dibatalkan.
+- POST /api/renew: rotasi token Bearer yang masih valid (jendela keamanan 30 hari bergulir), memperbarui attachment WebSocket aktif untuk aplikasi native; token lama tidak bisa dipakai kembali. Saat Paper offline sementara, token valid tidak dibatalkan.
 - GET /ws?ticket=... dengan Upgrade WebSocket: browser.
 - GET /bridge dengan Upgrade WebSocket dan Authorization Bearer secret: plugin Paper.
 - POST /api/disconnect: cabut token/session dan tutup koneksi browser.
 
-Audio 48kHz mono PCM 16-bit per 20ms, dibatch 3 frame (60ms). Java→Java tetap memakai Simple Voice Chat aslinya. Di Cloudflare, Audio hanya diteruskan lewat memori, tidak disimpan dalam database atau log. SQLite menyimpan **hash** kode/token serta expiry.
+Audio 48kHz mono PCM 16-bit per 20ms, dibatch hingga 4 frame (80ms). Java→Java tetap memakai Simple Voice Chat aslinya. Di Cloudflare, Audio hanya diteruskan lewat memori, tidak disimpan dalam database atau log. SQLite menyimpan **hash** kode/token serta expiry.
 
 ## Pengujian
 
@@ -41,3 +41,13 @@ Akses browser mobile di background, kompatibilitas SVC server Paper 26.3, skala 
 Cloudflare official docs:
 https://developers.cloudflare.com/durable-objects/best-practices/websockets/
 https://developers.cloudflare.com/durable-objects/platform/pricing/
+
+## Mode hemat kuota R85
+
+- Paper memeriksa posisi setiap 10 tick secara bawaan, tetapi hanya mengirim snapshot saat berubah atau heartbeat setiap 2 detik. Gateway tetap memperoleh status sebelum timeout 5 detik.
+- Konfigurasi radius/grup dikirim saat tersambung atau berubah, tidak empat kali per detik.
+- Audio Java→Bedrock tidak didekode ataupun diunggah jika tidak ada sesi WebSocket Bedrock yang tersambung. Java→Java tetap native.
+- PCM dipaketkan maksimal empat frame (80ms), baik untuk Java, website, maupun Android. Potongan suara terakhir tetap dikirimkan.
+- Setelah kegagalan gateway, Paper menaikkan jeda koneksi ulang otomatis hingga 60 detik untuk menekan percobaan yang gagal.
+
+Mode ini tidak menghilangkan kuota Durable Objects Free dan tidak langsung mengembalikan kuota yang sudah habis. Gunakan namespace/secret Production lama, bukan membuat namespace baru demi menghindari kuota.

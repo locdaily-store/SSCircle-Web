@@ -8,6 +8,14 @@ gateway:
   # Jangan masukkan secret asli dalam GitHub atau file publik.
   secret: ""
   reconnect-seconds: 5
+# Hemat request ke Cloudflare Durable Objects. Tidak memengaruhi Java→Java.
+optimization:
+  # Pemeriksaan perubahan posisi 2x/detik (10 tick @ 20 TPS), bukan 4x/detik.
+  snapshot-check-ticks: 10
+  # Jika tidak ada perubahan, kirim heartbeat setiap 2 detik (< timeout 5s).
+  snapshot-heartbeat-ms: 2000
+  # Audio Java→Bedrock dibatch 4 frame/80ms; audio Java native tetap asli.
+  # Skip decode/upload bila tidak ada Bedrock yang tersambung ke Voice.
 audio:
   distance: 32.0
   whisper-distance: 8.0

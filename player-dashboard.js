@@ -114,10 +114,26 @@
     accountSelect.value=Array.from(accountSelect.options).some(o=>o.value===priorAccount)
       ?priorAccount:(accounts.find(a=>a.isPrimary)?.id||'all');
     const previous=selector.value,active=payload.activeStatSeason||'';
-    const names=new Map(legacy.filter(a=>a.seasonId).map(a=>[a.seasonId,a.seasonTitle||'Season']));
-    for(const r of records)if(r.seasonId&&!names.has(r.seasonId))
-      names.set(r.seasonId,'Season '+(r.seasonId.split(':')[1]||'tersimpan'));
-    if(active&&!names.has(active))names.set(active,payload.activeStatSeasonTitle||'Season aktif');
+    // Display the official Season & Sejarah title, never a raw stats ledger ID.
+    // The API already attaches seasonTitle to per-account AND legacy records.
+    // Prefer a real title over placeholders, even when it arrives in a later record.
+    const names=new Map();
+    const titleOf=value=>{
+      const title=typeof value==='string'?value.trim():'';
+      return title&&!['Season','Season aktif','Season tersimpan'].includes(title)?title:'';
+    };
+    const addSeason=row=>{
+      const id=typeof row?.seasonId==='string'?row.seasonId:'';
+      if(!id)return;
+      const title=titleOf(row.seasonTitle);
+      if(title||!names.has(id))names.set(id,title||'Season tersimpan');
+    };
+    legacy.forEach(addSeason);
+    records.forEach(addSeason);
+    if(active){
+      const title=titleOf(payload.activeStatSeasonTitle);
+      if(title||!names.has(active))names.set(active,title||'Season aktif');
+    }
     selector.replaceChildren();optSeason('','Sepanjang masa');
     function optSeason(value,title){const option=document.createElement('option');
       option.value=value;option.textContent=title;selector.append(option);}
@@ -339,8 +355,8 @@
     const button=$('player-recovery-request');if(button.disabled)return;
     button.disabled=true;securityMessage('Mengajukan pemulihan akun...');
     try{
-      const data=await request('/api/player/mailbox/request-activation',{method:'POST',
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({purpose:'recovery'})});
+      const data=await request('/api/player/mailbox/request-recovery',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:'{}'});
       securityMessage(data.delivered?
         'Kode pemulihan tersedia di Mail Box. Gunakan tombol Sudah punya kode untuk membuat password baru.':
         'Permintaan pemulihan dicatat. Pengurus harus memverifikasi identitasmu sebelum kode pemulihan dikirim ke Mail Box.');
