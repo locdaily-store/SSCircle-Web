@@ -51,9 +51,9 @@ test('speech hangover is short and quiet frames stop transmitting',()=>{
 
 test('Voice Activation defaults on; permission and mic start remain explicit',()=>{
  const html=readFileSync(new URL('../voice.html',import.meta.url),'utf8');
- assert.match(html,/<option value="voice" selected>/);
- assert.match(html,/id="start-mic"/);
- assert.match(html,/id="mic-meter"/);
+ assert.match(html,/http-equiv="refresh"/);
+ assert.match(html,/https:\/\/voice\.byterider\.xyz\//);
+ assert.doesNotMatch(html,/id="start-mic"/);
  const js=readFileSync(new URL('../voice.js',import.meta.url),'utf8');
  assert.match(js,/getUserMedia\(/);
  assert.match(js,/voice-worklet\.js\?v=10\.55\.82/);
