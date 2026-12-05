@@ -6484,6 +6484,17 @@ async function ensureAdminRealtime(env){
 
 async function route(req, env, ctx) {
   const url = new URL(req.url), path = url.pathname, method = req.method;
+  // SSCircle Voice uses the external Byterider web app. No member DB or
+  // Cloudflare Durable Object is needed for page navigation.
+  if (['/voice', '/voice.html', '/voice/'].includes(path) &&
+      (method === 'GET' || method === 'HEAD')) {
+    return new Response(null, {status:302, headers:{
+      'Location':'https://voice.byterider.xyz/',
+      'Cache-Control':'no-store, max-age=0',
+      'Referrer-Policy':'no-referrer',
+      'X-Content-Type-Options':'nosniff'
+    }});
+  }
   if (path === '/api/github/database/inspect')
     return sscGithubD1Inspect(req, env, url);
   // Safe read-only diagnostic, available even if sessions or D1 are missing.
@@ -6725,29 +6736,6 @@ async function route(req, env, ctx) {
       'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
       'Cross-Origin-Resource-Policy':'same-origin'
     }});
-  }
-  if (['/voice','/voice.html'].includes(path) && ['GET','HEAD'].includes(method)){
-    const response=await env.ASSETS.fetch(req);
-    if(response.status>=300&&response.status<400)return response;
-    const gateway=sscVoiceGatewayOrigin(env,url.hostname);
-    // No wildcard external endpoints. Gateway is explicitly set in Pages vars.
-    const websocket=gateway?gateway.replace(/^https:/,'wss:'):'';
-    const connect=["'self'"];
-    if(gateway)connect.push(gateway,websocket);
-    const headers=new Headers(response.headers);
-    headers.set('Permissions-Policy','camera=(), microphone=(self), geolocation=()');
-    headers.set('Content-Security-Policy',[
-      "default-src 'self'","script-src 'self'","style-src 'self'",
-      "img-src 'self' data: https:","frame-src 'none'",
-      'connect-src '+connect.join(' '),"media-src 'self' https:",
-      "object-src 'none'","base-uri 'self'","frame-ancestors 'self'",
-      "form-action 'self'"
-    ].join('; '));
-    headers.set('Cache-Control','no-store');
-    headers.set('X-Content-Type-Options','nosniff');
-    return new Response(method==='HEAD'?null:response.body,{
-      status:response.status,statusText:response.statusText,headers
-    });
   }
   if (!path.startsWith('/api/'))
     return env.ASSETS.fetch(req);
