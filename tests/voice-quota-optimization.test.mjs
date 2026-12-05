@@ -39,7 +39,7 @@ test('Web and Android batch four real PCM frames, flushing unfinished speech',()
  assert.match(android,/new ArrayList<>\(4\)/);
  assert.match(android,/if \(pending\.size\(\) >= 4\) flushCapture\(pending\)/);
  assert.match(android,/if \(hangover == 0\) \{[\s\S]*?flushCapture\(pending\);/);
- assert.match(page,/voice\.js\?v=10\.55\.85/);
+ assert.match(page,/https:\/\/voice\.byterider\.xyz\//);
 });
 
 test('Gateway reconnect retry is bounded during Free tier quota exhaustion',()=>{
